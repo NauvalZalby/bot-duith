@@ -25,10 +25,11 @@ apihelper.RETRY_ON_ERROR = True
 apihelper.RETRY_TIMEOUT = 3
 
 # ----------------------------------------------------
-# 1. KONFIGURASI BOT & GOOGLE SHEETS
+# 1. KONFIGURASI BOT & GOOGLE SHEETS (SUPPORT VERCEL)
 # ----------------------------------------------------
-TELEGRAM_TOKEN = os.getenv('TELEGRAM_TOKEN', '8819678108:AAGDTan1sRb9SnwLrMAyjTmxCUOVqoG2uCg')
+TELEGRAM_TOKEN = os.getenv('TELEGRAM_TOKEN', '8819678108:AAGDTan1sRb9SnwLrMAyjTmxCUOVqoG2uCg').strip()
 SERVICE_ACCOUNT_FILE = 'credentials.json'
+MASTER_USER_SHEET_ID = os.getenv('MASTER_USER_SHEET_ID', '').strip()
 USER_DATA_FILE = '/tmp/user_sheets.json' if os.getenv('VERCEL') else 'user_sheets.json'
 
 _vercel_prod_url = os.getenv('VERCEL_PROJECT_PRODUCTION_URL', '').strip()
@@ -889,14 +890,77 @@ def get_or_create_month_worksheet(spreadsheet, month_tab_name, auto_format=True)
     return ws
 
 
+# ----------------------------------------------------
+# PENYIMPANAN USER PERMANEN VIA GOOGLE SHEET MASTER
+# ----------------------------------------------------
+def get_credentials_dict():
+    """Membaca kredensial Google dari Env Variable Vercel atau file lokal."""
+    cred_env = os.getenv('GOOGLE_CREDENTIALS_JSON', '').strip()
+    if cred_env:
+        return json.loads(cred_env)
+    if os.path.exists(SERVICE_ACCOUNT_FILE):
+        with open(SERVICE_ACCOUNT_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    raise FileNotFoundError("Kredensial Google tidak ditemukan di GOOGLE_CREDENTIALS_JSON maupun credentials.json.")
+
+
+def get_bot_service_email():
+    try:
+        return get_credentials_dict().get('client_email', 'email-service-account-kamu')
+    except Exception:
+        return 'email-service-account-kamu'
+
+
+def get_gspread_client():
+    scope = [
+        "https://spreadsheets.google.com/feeds",
+        "https://www.googleapis.com/auth/drive"
+    ]
+    cred_dict = get_credentials_dict()
+    creds = ServiceAccountCredentials.from_json_keyfile_dict(cred_dict, scope)
+    return gspread.authorize(creds)
+
+
+def get_master_users_worksheet():
+    """Membuka tab 'Users' pada Google Sheet Master milik Admin."""
+    if not MASTER_USER_SHEET_ID:
+        raise ValueError("MASTER_USER_SHEET_ID belum diatur di Environment Variables.")
+    client = get_gspread_client()
+    ss = client.open_by_key(MASTER_USER_SHEET_ID)
+    try:
+        return ss.worksheet('Users')
+    except gspread.WorksheetNotFound:
+        ws = ss.sheet1
+        ws.update_title('Users')
+        return ws
+
+
 def load_user_data():
+    """Mengambil daftar User ID -> Link Sheet secara permanen dari Google Sheet Master."""
+    if MASTER_USER_SHEET_ID:
+        try:
+            ws = get_master_users_worksheet()
+            records = ws.get_all_values()
+            data = {}
+            for row in records[1:]:  # Lewati baris header
+                if len(row) >= 2 and str(row[0]).strip():
+                    uid = str(row[0]).strip()
+                    url = str(row[1]).strip()
+                    updated_at = str(row[2]).strip() if len(row) >= 3 else ''
+                    data[uid] = {'sheet_url': url, 'updated_at': updated_at}
+            return data
+        except Exception as e:
+            print(f"[ERROR] Gagal memuat data user dari Google Sheet Master: {e}")
+            traceback.print_exc()
+
+    # Fallback lokal / env JSON jika MASTER_USER_SHEET_ID belum diisi
     if os.path.exists(USER_DATA_FILE):
         try:
-            with open(USER_DATA_FILE, 'r') as f:
+            with open(USER_DATA_FILE, 'r', encoding='utf-8') as f:
                 return json.load(f)
         except Exception:
             pass
-    env_users = os.getenv('USER_SHEETS_JSON')
+    env_users = os.getenv('USER_SHEETS_JSON', '').strip()
     if env_users:
         try:
             return json.loads(env_users)
@@ -906,16 +970,37 @@ def load_user_data():
 
 
 def save_user_data(data):
+    """Menyimpan daftar User ID -> Link Sheet secara permanen ke Google Sheet Master."""
+    if MASTER_USER_SHEET_ID:
+        try:
+            ws = get_master_users_worksheet()
+            rows = [['User ID', 'Sheet URL', 'Updated At']]
+            for uid, info in data.items():
+                if isinstance(info, dict):
+                    url = info.get('sheet_url', '')
+                    updated_at = info.get('updated_at', '')
+                else:
+                    url = str(info)
+                    updated_at = ''
+                rows.append([str(uid).strip(), str(url).strip(), str(updated_at).strip()])
+
+            ws.clear()
+            ws.update(range_name='A1', values=rows, value_input_option='RAW')
+            return
+        except Exception as e:
+            print(f"[ERROR] Gagal menyimpan data user ke Google Sheet Master: {e}")
+            traceback.print_exc()
+
     try:
-        with open(USER_DATA_FILE, 'w') as f:
+        with open(USER_DATA_FILE, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=4)
     except Exception as e:
-        print(f"[WARNING] Gagal menyimpan user_sheets.json: {e}")
+        print(f"[WARNING] Gagal menyimpan user_sheets.json lokal: {e}")
 
 
 def get_user_sheet_url(user_id):
     user_data = load_user_data()
-    user_id_str = str(user_id)
+    user_id_str = str(user_id).strip()
     if user_id_str in user_data:
         val = user_data[user_id_str]
         if isinstance(val, dict):
@@ -928,34 +1013,6 @@ def get_user_sheet_url(user_id):
 def is_user_connected(user_id):
     url = get_user_sheet_url(user_id)
     return bool(url and str(url).startswith('http'))
-
-
-def get_bot_service_email():
-    cred_env = os.getenv('GOOGLE_CREDENTIALS_JSON')
-    if cred_env:
-        try:
-            return json.loads(cred_env).get('client_email', 'email-service-account-kamu')
-        except Exception:
-            pass
-    try:
-        with open(SERVICE_ACCOUNT_FILE) as f:
-            cred_json = json.load(f)
-            return cred_json.get('client_email', 'email-service-account-kamu')
-    except Exception:
-        return 'email-service-account-kamu'
-
-
-def get_gspread_client():
-    scope = [
-        "https://spreadsheets.google.com/feeds",
-        "https://www.googleapis.com/auth/drive"
-    ]
-    cred_env = os.getenv('GOOGLE_CREDENTIALS_JSON')
-    if cred_env:
-        creds = ServiceAccountCredentials.from_json_keyfile_dict(json.loads(cred_env), scope)
-    else:
-        creds = ServiceAccountCredentials.from_json_keyfile_name(SERVICE_ACCOUNT_FILE, scope)
-    return gspread.authorize(creds)
 
 
 def open_user_spreadsheet(user_id):
