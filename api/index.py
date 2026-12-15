@@ -1,25 +1,15 @@
 import os
 import sys
 import traceback
-from flask import Flask, request
+from flask import request
 import telebot
 
-# Pastikan folder utama proyek terbaca oleh Python di Vercel
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
+from web_app import app
 from spreadsheet import bot
-
-# Gunakan app Flask dari web_app.py jika ada (agar Web Dashboard ikut jalan)
-try:
-    from web_app import app
-except Exception:
-    app = Flask(__name__)
-
-    @app.route('/', methods=['GET'])
-    def home():
-        return "BOT DUITH Aktif 24/7 di Vercel!", 200
 
 
 @app.route('/webhook', methods=['POST', 'GET'])
