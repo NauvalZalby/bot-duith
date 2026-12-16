@@ -9,7 +9,6 @@ from web_app import app
 from spreadsheet import bot
 
 @app.route('/webhook', methods=['POST', 'GET'])
-@app.route('/api/index.py', methods=['POST', 'GET'])
 def vercel_telegram_webhook():
     if request.method == 'POST':
         json_string = request.get_data().decode('utf-8')
